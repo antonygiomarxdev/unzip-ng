@@ -1,0 +1,16 @@
+[package]
+name = "unzip-ng"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "unzip-ng"
+path = "src/main.rs"
+
+[dependencies]
+unzip-ng-core = { path = "../unzip-ng-core" }
+
+[lints]
+workspace = true
