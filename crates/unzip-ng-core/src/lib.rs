@@ -4,6 +4,8 @@
 //! This crate holds the pieces shared by the `unzip-ng` binary: the archive
 //! reading code grows here, so the binary stays a thin shell around it.
 
+pub mod archive;
+
 /// Returns the version of `unzip-ng-core` that this build was compiled from.
 ///
 /// The value is the `CARGO_PKG_VERSION` of this crate at build time.
