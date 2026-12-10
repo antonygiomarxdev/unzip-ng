@@ -2,27 +2,58 @@
 
 use std::fs::{File, FileTimes, Permissions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::case::{Case, substitute};
 use crate::tree::{self, Entry};
 
-/// Prefill mtime: 2020-01-02 03:04:04 UTC, so a prefilled file never looks
-/// like one this run wrote, and the tool must leave it as it is.
-const PREFILL_MTIME: Duration = Duration::from_secs(1_577_934_244);
+/// Prefill mtime: 2020-01-02 03:04:10 UTC, so a kept prefill file is told
+/// apart from an extracted one by its mtime, and the tool must leave it as it
+/// is.
+const PREFILL_MTIME: Duration = Duration::from_secs(1_577_934_250);
 
 /// Both sides get a temp dir with the same prefix: same path length keeps
 /// messages that reference the path comparable.
 const BIN_PREFIX: &str = "diffh-bin-";
 const RUN_PREFIX: &str = "diffh-run-";
 
+/// How one side ended: an exit code, or the signal that killed it.  Two runs
+/// killed by different signals differ as much as two different exit codes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Code(i32),
+    Signal(i32),
+}
+
+impl Status {
+    fn of(status: ExitStatus) -> Status {
+        match (status.code(), status.signal()) {
+            (Some(code), _) => Status::Code(code),
+            (None, Some(signal)) => Status::Signal(signal),
+            (None, None) => Status::Signal(0),
+        }
+    }
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Status::Code(code) => write!(f, "exit {code}"),
+            Status::Signal(signal) => write!(f, "signal {signal}"),
+        }
+    }
+}
+
 pub struct Run {
-    pub exit: Option<i32>,
-    pub stdout: String,
-    pub stderr: String,
+    pub status: Status,
+    /// Raw bytes: normalizing them would hide a real difference.
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
     pub tree: Vec<Entry>,
 }
 
@@ -60,6 +91,9 @@ pub fn execute(case: &Case, binary: &Path, fixtures: &Path) -> Result<Run, Strin
     let dir = run_path.join("out").to_string_lossy().into_owned();
 
     let mut command = Command::new(&program);
+    // The symlink path is what runs, but argv[0] must be `unzip` on both
+    // sides, as it is for a user typing the command.
+    command.arg0("unzip");
     for arg in &case.args {
         command.arg(substitute(arg, &zip, &dir));
     }
@@ -74,17 +108,30 @@ pub fn execute(case: &Case, binary: &Path, fixtures: &Path) -> Result<Run, Strin
         .stderr(Stdio::piped())
         .spawn()
         .map_err(iof)?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(case.stdin.as_bytes()).map_err(iof)?;
-    }
+    // Feed stdin from its own thread: a child that exits without reading it
+    // would otherwise fail this side with EPIPE instead of being compared.
+    let stdin = child.stdin.take();
+    let input = case.stdin.clone().into_bytes();
+    let writer = std::thread::spawn(move || {
+        let Some(mut stdin) = stdin else {
+            return Ok(());
+        };
+        match stdin.write_all(&input) {
+            Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
+            _ => Ok(()),
+        }
+    });
     let output = child.wait_with_output().map_err(iof)?;
+    writer
+        .join()
+        .map_err(|_| "i/o: the stdin writer panicked".to_string())?
+        .map_err(iof)?;
     let finished = SystemTime::now();
 
-    let root = run_path.to_string_lossy();
     Ok(Run {
-        exit: output.status.code(),
-        stdout: sanitize(&output.stdout, &root),
-        stderr: sanitize(&output.stderr, &root),
+        status: Status::of(output.status),
+        stdout: sanitize(&output.stdout, run_path),
+        stderr: sanitize(&output.stderr, run_path),
         tree: tree::snapshot(run_path, &run_path.join(&case.fixture), (started, finished))?,
     })
 }
@@ -104,10 +151,14 @@ fn prefill(run_path: &Path, name: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Replace this side's run dir path with `<RUN>`, so two runs in two temp dirs
-/// say the same thing.
-fn sanitize(bytes: &[u8], root: &str) -> String {
-    let needle = root.as_bytes();
+/// Replace every mention of this side's run dir path with `<RUN>`, so two runs
+/// in two temp dirs say the same thing.  Bytes stay bytes: a lossy conversion
+/// here would make `x\xff` and `x\xfe` compare equal.
+fn sanitize(bytes: &[u8], root: &Path) -> Vec<u8> {
+    let needle = root.as_os_str().as_bytes();
+    if needle.is_empty() {
+        return bytes.to_vec();
+    }
     let mut out = Vec::with_capacity(bytes.len());
     let mut rest = bytes;
     while let Some(at) = rest
@@ -119,7 +170,7 @@ fn sanitize(bytes: &[u8], root: &str) -> String {
         rest = &rest[at + needle.len()..];
     }
     out.extend_from_slice(rest);
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 fn tempdir(prefix: &str) -> Result<tempfile::TempDir, String> {
@@ -135,24 +186,50 @@ fn iof(error: io::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize;
+    use std::path::Path;
+
+    use super::{Status, sanitize};
 
     #[test]
     fn replaces_every_run_dir_mention() {
         let text =
             b"Archive:  /tmp/diffh-run-ab12cd/basic.zip\n  /tmp/diffh-run-ab12cd/out/a.txt\n";
         assert_eq!(
-            sanitize(text, "/tmp/diffh-run-ab12cd"),
-            "Archive:  <RUN>/basic.zip\n  <RUN>/out/a.txt\n"
+            sanitize(text, Path::new("/tmp/diffh-run-ab12cd")),
+            b"Archive:  <RUN>/basic.zip\n  <RUN>/out/a.txt\n"
         );
     }
 
     #[test]
     fn keeps_text_without_the_run_dir_untouched() {
-        let text = "  inflating: a.txt\n".as_bytes();
+        let text = b"  inflating: a.txt\n";
         assert_eq!(
-            sanitize(text, "/tmp/diffh-run-ab12cd"),
-            "  inflating: a.txt\n"
+            sanitize(text, Path::new("/tmp/diffh-run-ab12cd")),
+            b"  inflating: a.txt\n"
         );
+    }
+
+    #[test]
+    fn keeps_bytes_that_are_not_utf8_distinct() {
+        let root = Path::new("/tmp/diffh-run-ab12cd");
+        assert_ne!(sanitize(b"x\xff\n", root), sanitize(b"x\xfe\n", root));
+        assert_eq!(sanitize(b"x\xff\n", root), b"x\xff\n");
+    }
+
+    #[test]
+    fn replaces_the_run_dir_inside_non_utf8_bytes() {
+        let root = Path::new("/tmp/diffh-run-ab12cd");
+        assert_eq!(
+            sanitize(b"/tmp/diffh-run-ab12cd/out/a\xff\n", root),
+            b"<RUN>/out/a\xff\n"
+        );
+    }
+
+    #[test]
+    fn tells_signals_and_exit_codes_apart() {
+        assert_ne!(Status::Signal(15), Status::Signal(9));
+        assert_ne!(Status::Code(1), Status::Signal(1));
+        assert_eq!(Status::Signal(15).to_string(), "signal 15");
+        assert_eq!(Status::Code(0).to_string(), "exit 0");
     }
 }

@@ -2,6 +2,7 @@
 
 use std::fs::File;
 use std::io;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,18 +44,20 @@ pub enum Mtime {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    /// Path relative to the run dir, `/` separated.
-    pub path: String,
+    /// Path relative to the run dir, `/` separated, as raw bytes: a lossy
+    /// conversion would make two different names compare equal.
+    pub path: Vec<u8>,
     pub kind: Kind,
     pub mode: u32,
     pub mtime: Mtime,
     /// sha256 of the content, files only.
     pub hash: Option<String>,
-    /// Link target, symlinks only.
-    pub target: Option<String>,
+    /// Link target, symlinks only, as raw bytes.
+    pub target: Option<Vec<u8>>,
 }
 
 impl Entry {
+    /// Lossy on purpose: this text is only ever printed to show a difference.
     pub fn describe(&self) -> String {
         let mtime = match self.mtime {
             Mtime::Fixed(secs) => secs.to_string(),
@@ -62,7 +65,7 @@ impl Entry {
         };
         let mut text = format!(
             "{} {} mode {:04o} mtime {mtime}",
-            self.path,
+            String::from_utf8_lossy(&self.path),
             self.kind.label(),
             self.mode
         );
@@ -70,7 +73,7 @@ impl Entry {
             text.push_str(&format!(" sha256 {}", &hash[..16]));
         }
         if let Some(target) = &self.target {
-            text.push_str(&format!(" -> {target}"));
+            text.push_str(&format!(" -> {}", String::from_utf8_lossy(target)));
         }
         text
     }
@@ -122,8 +125,8 @@ fn entry(root: &Path, path: &Path, run_window: (SystemTime, SystemTime)) -> Resu
         Kind::Symlink => Some(
             std::fs::read_link(path)
                 .map_err(|e| iof(path, &e))?
-                .to_string_lossy()
-                .into_owned(),
+                .into_os_string()
+                .into_vec(),
         ),
         _ => None,
     };
@@ -131,7 +134,7 @@ fn entry(root: &Path, path: &Path, run_window: (SystemTime, SystemTime)) -> Resu
         .strip_prefix(root)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Entry {
-        path: relative.to_string_lossy().into_owned(),
+        path: relative.as_os_str().as_bytes().to_vec(),
         kind,
         mode: meta.permissions().mode() & 0o7777,
         mtime,

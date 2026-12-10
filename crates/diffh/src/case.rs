@@ -1,7 +1,7 @@
 //! Reading one case file from `tests/cases`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use serde::Deserialize;
 
@@ -51,8 +51,27 @@ impl Case {
                 case.name
             ));
         }
+        for key in case.prefill.keys() {
+            if !stays_inside(key) {
+                return Err(format!(
+                    "{}: case {:?}: prefill {key:?} must be a plain relative path \
+                     inside the run dir",
+                    path.display(),
+                    case.name
+                ));
+            }
+        }
         Ok(case)
     }
+}
+
+/// A prefill key may only name a plain relative path: no `..`, no `.`, no
+/// root, no empty key.  Anything else writes outside the run dir.
+fn stays_inside(key: &str) -> bool {
+    !key.is_empty()
+        && Path::new(key)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
 }
 
 /// Read every `*.toml` case in `dir`, in name order, keeping the ones whose
@@ -135,6 +154,18 @@ note = "plain extract"
         let path = write_case(dir.path(), "extract-basic", &text);
         let error = Case::parse(&path).expect_err("wrong name must fail");
         assert!(error.contains("must equal the file stem"), "{error}");
+    }
+
+    #[test]
+    fn rejects_a_prefill_that_leaves_the_run_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for key in ["../escape", "/abs", "out/../../escape", "", "."] {
+            let text = MINIMAL.replace("\"out/a.txt\"", &format!("{key:?}"));
+            let path = write_case(dir.path(), "extract-basic", &text);
+            let error = Case::parse(&path).expect_err("escape must fail");
+            assert!(error.contains("prefill"), "{error}");
+            assert!(error.contains("\"extract-basic\""), "{error}");
+        }
     }
 
     #[test]

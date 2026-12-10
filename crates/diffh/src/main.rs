@@ -4,8 +4,8 @@
 //!
 //! Runs every case of `tests/cases` against a reference `unzip` (the oracle)
 //! and against our binary (the candidate), each in a fresh temp run dir, and
-//! reports the first field that differs: exit code, stdout, stderr or the run
-//! dir tree.
+//! reports the first field that differs: how the run ended, stdout, stderr or
+//! the run dir tree.
 //!
 //! Exit code 0 when every case is identical, 1 when any differs, 2 on a usage
 //! or i/o error.
@@ -110,13 +110,12 @@ fn compare_all(args: &Args) -> Result<i32, String> {
 
 /// The first field that differs, with a few lines showing where.
 fn first_difference(oracle: &Run, candidate: &Run) -> Option<(&'static str, String)> {
-    if oracle.exit != candidate.exit {
+    if oracle.status != candidate.status {
         return Some((
-            "exit",
+            "status",
             format!(
                 "oracle:    {}\ncandidate: {}",
-                show_exit(oracle.exit),
-                show_exit(candidate.exit)
+                oracle.status, candidate.status
             ),
         ));
     }
@@ -135,16 +134,9 @@ fn first_difference(oracle: &Run, candidate: &Run) -> Option<(&'static str, Stri
     None
 }
 
-fn show_exit(code: Option<i32>) -> String {
-    match code {
-        Some(code) => code.to_string(),
-        None => "<killed by a signal>".to_string(),
-    }
-}
-
-fn first_line(oracle: &str, candidate: &str) -> String {
-    let left: Vec<&str> = oracle.split('\n').collect();
-    let right: Vec<&str> = candidate.split('\n').collect();
+fn first_line(oracle: &[u8], candidate: &[u8]) -> String {
+    let left = split_lines(oracle);
+    let right = split_lines(candidate);
     for index in 0..left.len().max(right.len()) {
         let l = left.get(index).copied();
         let r = right.get(index).copied();
@@ -155,25 +147,30 @@ fn first_line(oracle: &str, candidate: &str) -> String {
     String::new()
 }
 
-fn show_line(line: Option<&str>) -> String {
+fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+    bytes.split(|byte| *byte == b'\n').collect()
+}
+
+/// Lossy on purpose: this text is only ever printed to show a difference.
+fn show_line(line: Option<&[u8]>) -> String {
     match line {
         None => "<no line>".to_string(),
-        Some("") => "<empty line>".to_string(),
-        Some(line) => line.to_string(),
+        Some([]) => "<empty line>".to_string(),
+        Some(line) => String::from_utf8_lossy(line).into_owned(),
     }
 }
 
 fn first_entry(oracle: &[Entry], candidate: &[Entry]) -> String {
-    let mut paths: Vec<&str> = oracle
+    let mut paths: Vec<&[u8]> = oracle
         .iter()
         .chain(candidate)
-        .map(|entry| entry.path.as_str())
+        .map(|entry| entry.path.as_slice())
         .collect();
     paths.sort_unstable();
     paths.dedup();
     for path in paths {
-        let left = oracle.iter().find(|entry| entry.path == path);
-        let right = candidate.iter().find(|entry| entry.path == path);
+        let left = oracle.iter().find(|entry| entry.path.as_slice() == path);
+        let right = candidate.iter().find(|entry| entry.path.as_slice() == path);
         if left != right {
             return format!(
                 "oracle:    {}\ncandidate: {}",
@@ -248,14 +245,21 @@ mod tests {
 
     #[test]
     fn shows_the_first_differing_line() {
-        assert_eq!(first_line("same\n", "same\n"), "");
+        assert_eq!(first_line(b"same\n", b"same\n"), "");
         assert_eq!(
-            first_line("same\nleft\n", "same\nright\n"),
+            first_line(b"same\nleft\n", b"same\nright\n"),
             "oracle:    left\ncandidate: right"
         );
         assert_eq!(
-            first_line("only", "only\nextra"),
+            first_line(b"only", b"only\nextra"),
             "oracle:    <no line>\ncandidate: extra"
         );
+    }
+
+    #[test]
+    fn reports_a_line_whose_bytes_are_not_utf8() {
+        // The two lines print the same lossy text; the difference itself is
+        // found on the bytes, so a snippet is still produced.
+        assert!(!first_line(b"x\xff\n", b"x\xfe\n").is_empty());
     }
 }
