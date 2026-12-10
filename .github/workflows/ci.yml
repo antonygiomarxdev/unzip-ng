@@ -13,7 +13,7 @@ jobs:
         run: >-
           apt-get update && apt-get install -y --no-install-recommends
           unzip zip curl build-essential git ca-certificates python3
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install Rust
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
@@ -25,16 +25,22 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
         run: cargo test --workspace
+      - name: Differential gate (M1)
+        run: |
+          unzip -v | head -1
+          dpkg -s unzip | grep ^Version
+          cargo build -p diffh
+          target/debug/diffh --oracle /usr/bin/unzip --candidate /usr/bin/unzip
 
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: EmbarkStudios/cargo-deny-action@v2
 
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: cargo audit
         run: cargo install --locked cargo-audit && cargo audit
