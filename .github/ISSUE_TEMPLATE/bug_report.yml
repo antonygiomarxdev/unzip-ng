@@ -1,0 +1,62 @@
+name: Bug report
+description: unzip-ng behaves differently from Info-ZIP unzip, or fails
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security issues here. See
+        [SECURITY.md](https://github.com/antonygiomarxdev/unzip-ng/blob/develop/SECURITY.md)
+        or the private reporting link at
+        https://github.com/antonygiomarxdev/unzip-ng/security/advisories/new.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This is not a security vulnerability.
+          required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Version
+      description: Output of `unzip-ng --version`, or the commit hash.
+    validations:
+      required: true
+  - type: textarea
+    id: os
+    attributes:
+      label: Operating system
+      description: Distribution and version.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command line you ran.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: Output and exit code from Info-ZIP unzip, plus the first line of `unzip -v`.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: Output and exit code from unzip-ng.
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: archive
+    attributes:
+      label: Archive
+      description: Attach a small zip, or explain how to build it.
+    validations:
+      required: false
