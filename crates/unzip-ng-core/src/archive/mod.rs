@@ -80,6 +80,16 @@ pub enum Warning {
     /// The end record declares a different number of central entries than the
     /// central directory holds.
     EntryCountMismatch { declared: u64, found: u64 },
+    /// The end record declares `declared` comment bytes while the file holds
+    /// `present`: the file was cut after the record. Info-ZIP prints "zipfile
+    /// comment truncated" and lists the archive anyway.
+    CommentTruncated { declared: u16, present: u16 },
+    /// The bytes the walk took for the central entries it kept are not the
+    /// `declared` central directory size. Pushed whenever the two differ,
+    /// including when the walk already stopped early with
+    /// [`Warning::EntryCountMismatch`]: a count declared too low leaves bytes
+    /// unread, and an entry cut short leaves the directory short.
+    CentralSizeMismatch { declared: u64, consumed: u64 },
 }
 
 /// The central directory of an archive, in archive order.
@@ -113,6 +123,19 @@ pub struct Directory {
 /// The directory is located by its size rather than by its declared offset, so
 /// a prepended SFX stub or a concatenated file still yields every entry; the
 /// difference is reported as [`Warning::ExtraBytes`].
+///
+/// One rule covers a central entry that cannot be read completely: a bad
+/// signature, a signature cut short, or a valid signature followed by a name,
+/// extra field or comment the file does not hold. Every such entry after the
+/// first stops the walk with [`Warning::EntryCountMismatch`] and keeps the
+/// entries read so far, because Info-ZIP lists what it can find. The first
+/// entry is held to a stricter rule: it ends in an error, since a directory
+/// whose first header does not read is not a directory at all.
+///
+/// A comment longer than the file holds is read to its end and reported as
+/// [`Warning::CommentTruncated`]. The bytes the walk consumed for the entries
+/// it kept are compared with the declared central directory size, and a
+/// difference is reported as [`Warning::CentralSizeMismatch`].
 pub fn read_directory<R: Read + Seek>(r: &mut R) -> Result<Directory, ArchiveError> {
     let eocd = eocd::find_eocd(r)?;
 
@@ -147,6 +170,13 @@ pub fn read_directory<R: Read + Seek>(r: &mut R) -> Result<Directory, ArchiveErr
     let prefix_bytes = to_i64(cd_start).saturating_sub(to_i64(cd_offset));
 
     let mut warnings = Vec::new();
+    let declared_comment = usize::from(eocd.comment_len_declared);
+    if declared_comment > eocd.comment.len() {
+        warnings.push(Warning::CommentTruncated {
+            declared: eocd.comment_len_declared,
+            present: u16::try_from(eocd.comment.len()).unwrap_or(u16::MAX),
+        });
+    }
     if prefix_bytes != 0 {
         warnings.push(Warning::ExtraBytes {
             bytes: prefix_bytes,
@@ -161,6 +191,8 @@ pub fn read_directory<R: Read + Seek>(r: &mut R) -> Result<Directory, ArchiveErr
     r.seek(SeekFrom::Start(cd_start))?;
 
     let mut found = 0u64;
+    // Bytes of the central directory the entries actually read took.
+    let mut consumed = 0u64;
     while found < entry_count {
         let header_offset = r.stream_position()?;
         match read_fixed::<4, R>(r, "central directory header signature") {
@@ -189,9 +221,30 @@ pub fn read_directory<R: Read + Seek>(r: &mut R) -> Result<Directory, ArchiveErr
         }
         r.seek(SeekFrom::Start(header_offset))?;
         let index = usize::try_from(found).unwrap_or(usize::MAX);
-        let entry = central::read_central_entry(r, index, header_offset, &mut warnings)?;
-        entries.push(entry);
-        found += 1;
+        match central::read_central_entry(r, index, header_offset, &mut warnings) {
+            Ok(entry) => {
+                entries.push(entry);
+                found += 1;
+                consumed = r.stream_position()?.saturating_sub(cd_start);
+            }
+            // A first entry that does not read is an error; any later one is
+            // the point where the directory stops being readable.
+            Err(err) if found == 0 => return Err(err),
+            Err(_) => {
+                warnings.push(Warning::EntryCountMismatch {
+                    declared: entry_count,
+                    found,
+                });
+                break;
+            }
+        }
+    }
+
+    if consumed != cd_size {
+        warnings.push(Warning::CentralSizeMismatch {
+            declared: cd_size,
+            consumed,
+        });
     }
 
     Ok(Directory {
@@ -349,6 +402,15 @@ mod tests {
                 "{name}: {:?}",
                 archive.warnings
             );
+            // Spelled out beside the empty check: no fixture leaves bytes of
+            // the declared central directory unread.
+            assert!(
+                !archive
+                    .warnings
+                    .iter()
+                    .any(|warning| matches!(warning, Warning::CentralSizeMismatch { .. })),
+                "{name}"
+            );
         }
     }
 
@@ -460,6 +522,21 @@ mod tests {
         out
     }
 
+    /// Positions of every central header signature in `bytes`, in file order.
+    fn central_headers(bytes: &[u8]) -> Vec<usize> {
+        let signature = central::CENTRAL_SIG.to_le_bytes();
+        let mut out = Vec::new();
+        let mut from = 0usize;
+        while let Some(found) = bytes
+            .get(from..)
+            .and_then(|rest| rest.windows(4).position(|window| window == signature))
+        {
+            out.push(from + found);
+            from += found + 4;
+        }
+        out
+    }
+
     #[test]
     fn duplicate_names_are_both_kept() {
         let bytes = build_stored(&[("dup.txt", b"one"), ("dup.txt", b"two")]);
@@ -536,8 +613,10 @@ mod tests {
         assert_eq!(local.name.as_slice(), b"a.txt");
     }
 
-    #[test]
-    fn zip64_end_record_is_used() {
+    /// A ZIP64 archive with one stored entry: the classic record saturates the
+    /// count, size and offset fields, and the ZIP64 record carries them. The
+    /// tuple also gives where the central directory starts and its size.
+    fn build_zip64_archive() -> (Vec<u8>, u64, u64) {
         let mut out: Vec<u8> = Vec::new();
         let name = b"big.txt";
         let data = b"hello";
@@ -613,6 +692,12 @@ mod tests {
         out.extend_from_slice(&u32::MAX.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes()); // comment length
 
+        (out, cd_start, cd_size)
+    }
+
+    #[test]
+    fn zip64_end_record_is_used() {
+        let (out, cd_start, cd_size) = build_zip64_archive();
         let archive = dir(&out);
         assert_eq!(archive.entry_count_declared, 1);
         assert_eq!(archive.entries.len(), 1);
@@ -622,13 +707,13 @@ mod tests {
         assert!(archive.warnings.is_empty(), "{:?}", archive.warnings);
 
         let entry = archive.entries.first().expect("one entry");
-        assert_eq!(entry.name.as_slice(), name);
+        assert_eq!(entry.name.as_slice(), b"big.txt");
         assert_eq!(entry.compressed_size, 5);
         assert_eq!(entry.uncompressed_size, 5);
         assert_eq!(entry.local_header_offset, 0);
 
         let local = local::read_local_header(&mut Cursor::new(&out), 0).expect("local header");
-        assert_eq!(local.name.as_slice(), name);
+        assert_eq!(local.name.as_slice(), b"big.txt");
         assert_eq!(local.data_start, 37);
     }
 
@@ -678,6 +763,163 @@ mod tests {
             }),
             "{:?}",
             archive.warnings
+        );
+    }
+
+    #[test]
+    fn a_short_read_is_truncated() {
+        // Three bytes for a field that declares ten: the short buffer is not
+        // handed back, because a caller would take it for the whole field.
+        let err = read_vec(&mut Cursor::new(vec![1u8, 2, 3]), 10, "test field")
+            .expect_err("three bytes are not ten");
+        assert!(
+            matches!(err, ArchiveError::Truncated { what: "test field" }),
+            "{err:?}"
+        );
+        assert_eq!(
+            read_vec(&mut Cursor::new(vec![1u8, 2, 3]), 3, "test field").expect("three bytes"),
+            vec![1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn a_local_name_that_outruns_the_file_is_truncated() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&local::LOCAL_SIG.to_le_bytes());
+        bytes.extend_from_slice(&10u16.to_le_bytes()); // version needed
+        bytes.extend_from_slice(&0u16.to_le_bytes()); // flags
+        bytes.extend_from_slice(&0u16.to_le_bytes()); // method: stored
+        bytes.extend_from_slice(&0u16.to_le_bytes()); // time
+        bytes.extend_from_slice(&0x21u16.to_le_bytes()); // date
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // crc32
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // compressed size
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // uncompressed size
+        bytes.extend_from_slice(&50u16.to_le_bytes()); // name length
+        bytes.extend_from_slice(&0u16.to_le_bytes()); // extra length
+        bytes.extend_from_slice(b"a.txt"); // five of the fifty promised
+        assert_eq!(bytes.len(), 35);
+
+        let err = local::read_local_header(&mut Cursor::new(&bytes), 0)
+            .expect_err("a fifty byte name with five bytes behind it");
+        assert!(matches!(err, ArchiveError::Truncated { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn a_truncated_comment_is_a_warning() {
+        let mut bytes = fixture("basic.zip");
+        let record = bytes.len() - 22;
+        assert_eq!(
+            bytes.get(record..record + 4),
+            Some(eocd::EOCD_SIG.to_le_bytes().as_slice())
+        );
+        // The record claims 65535 comment bytes; the file holds 100.
+        bytes
+            .get_mut(record + 20..record + 22)
+            .expect("comment length")
+            .copy_from_slice(&u16::MAX.to_le_bytes());
+        bytes.extend_from_slice(&[b'x'; 100]);
+
+        let archive = dir(&bytes);
+        assert_eq!(names(&archive), &["a.txt", "b.txt", "sub/", "sub/c.txt"]);
+        assert_eq!(archive.comment, vec![b'x'; 100]);
+        assert_eq!(archive.prefix_bytes, 0);
+        assert!(
+            archive.warnings.contains(&Warning::CommentTruncated {
+                declared: u16::MAX,
+                present: 100
+            }),
+            "{:?}",
+            archive.warnings
+        );
+    }
+
+    #[test]
+    fn a_count_declared_too_low_is_a_size_mismatch() {
+        let mut bytes = fixture("basic.zip");
+        let record = bytes.len() - 22;
+        // Two entries declared where four are there: the walk stops at the
+        // declared count and leaves the rest of the directory unread.
+        bytes
+            .get_mut(record + 8..record + 12)
+            .expect("counts")
+            .copy_from_slice(&[2, 0, 2, 0]);
+
+        let archive = dir(&bytes);
+        assert_eq!(names(&archive), &["a.txt", "b.txt"]);
+        assert_eq!(archive.entry_count_declared, 2);
+        assert!(
+            !archive
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, Warning::EntryCountMismatch { .. })),
+            "the walk stopped at the count, not at a bad header: {:?}",
+            archive.warnings
+        );
+        let size_mismatch = archive.warnings.iter().find_map(|warning| {
+            if let Warning::CentralSizeMismatch { declared, consumed } = warning {
+                return Some((*declared, *consumed));
+            }
+            None
+        });
+        let Some((declared, consumed)) = size_mismatch else {
+            panic!("no size mismatch in {:?}", archive.warnings);
+        };
+        assert_eq!(declared, archive.cd_size);
+        assert!(consumed < declared, "{consumed} of {declared}");
+    }
+
+    #[test]
+    fn a_truncated_second_entry_stops_the_walk() {
+        let mut bytes = build_stored(&[("a.txt", b"alpha\n"), ("b.txt", b"beta\n")]);
+        let headers = central_headers(&bytes);
+        let second = *headers.get(1).expect("two central headers");
+        // The second entry keeps its signature and its fixed part, but its name
+        // now claims 65535 bytes and runs past the end of the file.
+        bytes
+            .get_mut(second + 28..second + 30)
+            .expect("name length")
+            .copy_from_slice(&u16::MAX.to_le_bytes());
+
+        let archive = dir(&bytes);
+        assert_eq!(names(&archive), &["a.txt"]);
+        assert_eq!(archive.entry_count_declared, 2);
+        assert!(
+            archive.warnings.contains(&Warning::EntryCountMismatch {
+                declared: 2,
+                found: 1
+            }),
+            "{:?}",
+            archive.warnings
+        );
+    }
+
+    #[test]
+    fn a_zip64_locator_past_the_end_is_invalid() {
+        let (mut bytes, _, _) = build_zip64_archive();
+        let locator = bytes.len() - 22 - 20;
+        let zip64_record = locator - 56;
+        // The locator names the record at u64::MAX, and the record's own
+        // signature is gone, so the fallback cannot find it either. A real file
+        // fails a seek to those offsets with EINVAL, where a cursor just reads
+        // short.
+        bytes
+            .get_mut(locator + 8..locator + 16)
+            .expect("locator offset")
+            .copy_from_slice(&u64::MAX.to_le_bytes());
+        bytes
+            .get_mut(zip64_record..zip64_record + 4)
+            .expect("ZIP64 record signature")
+            .copy_from_slice(&0u32.to_le_bytes());
+
+        let path = std::env::temp_dir().join(format!("unzip-ng-s3-{}.zip", std::process::id()));
+        std::fs::write(&path, &bytes).expect("write the archive");
+        let result = std::fs::File::open(&path)
+            .map_err(ArchiveError::Io)
+            .and_then(|mut file| read_directory(&mut file));
+        std::fs::remove_file(&path).expect("remove the archive");
+        assert!(
+            matches!(result, Err(ArchiveError::Invalid { .. })),
+            "{result:?}"
         );
     }
 

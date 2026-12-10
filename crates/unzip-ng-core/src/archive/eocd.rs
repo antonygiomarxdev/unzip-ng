@@ -36,8 +36,12 @@ pub struct Eocd {
     pub entries_total: u16,
     pub cd_size: u32,
     pub cd_offset: u32,
-    /// The comment bytes, as declared by the record and as present in the file.
+    /// The comment bytes as they are present in the file: fewer than
+    /// `comment_len_declared` when the file was cut after the record.
     pub comment: Vec<u8>,
+    /// The comment length the record itself declares, which a truncated file
+    /// makes larger than [`Eocd::comment`].
+    pub comment_len_declared: u16,
 }
 
 /// The ZIP64 end of central directory record.
@@ -56,9 +60,11 @@ pub struct Zip64Eocd {
 /// Find the classic end of central directory record.
 ///
 /// Only the last `65535 + 22` bytes can hold it. A candidate whose comment
-/// length accounts for exactly the bytes up to the end of the file wins;
-/// otherwise the last candidate whose comment fits is used, with the comment
-/// cut to what the file holds.
+/// length accounts for exactly the bytes up to the end of the file wins.
+/// Failing that, the candidate nearest the end of the file is used even when
+/// it declares more comment bytes than the file holds: Info-ZIP reads such an
+/// archive and prints "zipfile comment truncated", so the comment is cut to
+/// what is there and [`Eocd::comment_len_declared`] keeps the claim.
 pub fn find_eocd<R: Read + Seek>(r: &mut R) -> Result<Eocd, ArchiveError> {
     let file_len = r.seek(SeekFrom::End(0))?;
     if file_len < EOCD_LEN as u64 {
@@ -82,7 +88,10 @@ pub fn find_eocd<R: Read + Seek>(r: &mut R) -> Result<Eocd, ArchiveError> {
         if declared == remaining {
             return Ok(parse(&buffer, index, window_start, declared));
         }
-        if fallback.is_none() && declared <= remaining {
+        // Scanning backwards, so the first candidate here is the nearest to
+        // the end of the file. A declared length above `remaining` is not a
+        // reason to reject it: it is a truncated comment, not a bad record.
+        if fallback.is_none() {
             fallback = Some(index);
         }
     }
@@ -113,6 +122,7 @@ fn parse(buffer: &[u8], index: usize, window_start: u64, comment_len: usize) -> 
         cd_size: u32_at(buffer, index + 12).unwrap_or(0),
         cd_offset: u32_at(buffer, index + 16).unwrap_or(0),
         comment,
+        comment_len_declared: field(20),
     }
 }
 
@@ -172,11 +182,20 @@ pub fn read_zip64<R: Read + Seek>(
 }
 
 /// Does the file carry `expected` at `offset`? A short file says no.
+///
+/// The length is asked for before seeking: a reader backed by a real file
+/// rejects an offset past its end with `EINVAL` rather than with a short read,
+/// and a bogus offset in a ZIP64 locator must come out as a missing record, not
+/// as an i/o error.
 fn has_signature<R: Read + Seek>(
     r: &mut R,
     offset: u64,
     expected: u32,
 ) -> Result<bool, ArchiveError> {
+    let file_len = r.seek(SeekFrom::End(0))?;
+    if offset.checked_add(4).is_none_or(|end| end > file_len) {
+        return Ok(false);
+    }
     r.seek(SeekFrom::Start(offset))?;
     let mut buffer = [0u8; 4];
     match r.read_exact(&mut buffer) {
@@ -223,6 +242,25 @@ mod tests {
         bytes.extend_from_slice(b"a comment");
         let eocd = find_eocd(&mut Cursor::new(&bytes)).expect("record");
         assert_eq!(eocd.comment.as_slice(), b"a comment");
+    }
+
+    #[test]
+    fn a_comment_longer_than_the_file_is_cut() {
+        // The record claims 65535 comment bytes while the file holds 10: the
+        // record is still the end record, and the comment is what is there.
+        let mut bytes = bytes_of(0);
+        let record_at = bytes.len() - 22;
+        bytes
+            .get_mut(record_at + 20..record_at + 22)
+            .expect("comment length")
+            .copy_from_slice(&u16::MAX.to_le_bytes());
+        bytes.extend_from_slice(b"0123456789");
+
+        let eocd = find_eocd(&mut Cursor::new(&bytes)).expect("record");
+        assert_eq!(eocd.offset, record_at as u64);
+        assert_eq!(eocd.comment.as_slice(), b"0123456789");
+        assert_eq!(eocd.comment_len_declared, u16::MAX);
+        assert_eq!(eocd.entries_total, 3);
     }
 
     #[test]
