@@ -1,0 +1,8 @@
+name = "overwrite-prompt"
+fixture = "basic.zip"
+args = ["{zip}", "-d", "{dir}"]
+stdin = "n\n"
+note = "no -o/-n: unzip prompts \"replace ...? [y]es, [n]o, ...\" and the \"n\" answer keeps out/a.txt"
+
+[prefill]
+"out/a.txt" = "old\n"

@@ -1,4 +1,7 @@
 name = "never-overwrite"
 fixture = "empty-dir.zip"
 args = ["-n", "{zip}", "-d", "{dir}"]
-note = "-n into a fresh dir; empty dir entry created"
+note = "-n keeps the existing out/keep.txt, still creates the empty dir entry"
+
+[prefill]
+"out/keep.txt" = "old\n"

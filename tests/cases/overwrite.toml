@@ -1,4 +1,7 @@
 name = "overwrite"
 fixture = "basic.zip"
 args = ["-o", "{zip}", "-d", "{dir}"]
-note = "-o into a fresh dir (single-run format: no pre-existing files)"
+note = "-o replaces an existing out/a.txt without asking"
+
+[prefill]
+"out/a.txt" = "old\n"
