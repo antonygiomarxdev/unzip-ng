@@ -1,0 +1,4 @@
+name = "quiet"
+fixture = "basic.zip"
+args = ["-q", "{zip}", "-d", "{dir}"]
+note = "-q output"

@@ -1,0 +1,4 @@
+name = "comment"
+fixture = "comment.zip"
+args = ["-z", "{zip}"]
+note = "-z prints the archive comment"

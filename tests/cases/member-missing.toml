@@ -1,0 +1,4 @@
+name = "member-missing"
+fixture = "basic.zip"
+args = ["{zip}", "nope.txt", "-d", "{dir}"]
+note = "nonexistent member, exit 11"

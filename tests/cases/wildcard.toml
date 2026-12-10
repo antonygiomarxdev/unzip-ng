@@ -1,0 +1,4 @@
+name = "wildcard"
+fixture = "basic.zip"
+args = ["{zip}", "*.txt", "-d", "{dir}"]
+note = "wildcard member selection; * also matches across /"

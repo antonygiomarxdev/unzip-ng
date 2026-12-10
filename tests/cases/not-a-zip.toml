@@ -1,0 +1,4 @@
+name = "not-a-zip"
+fixture = "not-a-zip.zip"
+args = ["{zip}"]
+note = "non-zip input error, exit 9"

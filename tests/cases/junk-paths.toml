@@ -1,0 +1,4 @@
+name = "junk-paths"
+fixture = "nested.zip"
+args = ["-j", "{zip}", "-d", "{dir}"]
+note = "-j drops directory paths"

@@ -1,0 +1,4 @@
+name = "list-verbose"
+fixture = "basic.zip"
+args = ["-v", "{zip}"]
+note = "-v verbose listing format"

@@ -1,0 +1,4 @@
+name = "extract-basic"
+fixture = "basic.zip"
+args = ["{zip}"]
+note = "plain extract of 2 files and 1 subdir file into the cwd"

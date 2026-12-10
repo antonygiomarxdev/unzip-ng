@@ -1,0 +1,4 @@
+name = "symlink"
+fixture = "with-symlink.zip"
+args = ["{zip}", "-d", "{dir}"]
+note = "symlink entry restored as a symlink"

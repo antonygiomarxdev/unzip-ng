@@ -1,0 +1,4 @@
+name = "list"
+fixture = "basic.zip"
+args = ["-l", "{zip}"]
+note = "-l short listing format"

@@ -1,0 +1,4 @@
+name = "archive-missing"
+fixture = "basic.zip"
+args = ["missing.zip"]
+note = "archive not found, exit 9"

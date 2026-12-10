@@ -1,0 +1,4 @@
+name = "pipe"
+fixture = "basic.zip"
+args = ["-p", "{zip}", "a.txt"]
+note = "-p writes member data to stdout only"

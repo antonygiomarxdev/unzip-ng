@@ -1,0 +1,4 @@
+name = "extract-dir"
+fixture = "nested.zip"
+args = ["{zip}", "-d", "{dir}"]
+note = "-d creates the target dir; 3-level nesting"

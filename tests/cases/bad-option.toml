@@ -1,0 +1,4 @@
+name = "bad-option"
+fixture = "basic.zip"
+args = ["-Y", "{zip}"]
+note = "invalid option prints usage, exit 10"

@@ -1,0 +1,4 @@
+name = "test-good"
+fixture = "basic.zip"
+args = ["-t", "{zip}"]
+note = "-t on a good archive"

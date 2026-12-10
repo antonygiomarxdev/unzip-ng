@@ -1,0 +1,4 @@
+name = "overwrite"
+fixture = "basic.zip"
+args = ["-o", "{zip}", "-d", "{dir}"]
+note = "-o into a fresh dir (single-run format: no pre-existing files)"

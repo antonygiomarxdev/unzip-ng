@@ -1,0 +1,4 @@
+name = "exec-bit"
+fixture = "exec.zip"
+args = ["{zip}", "-d", "{dir}"]
+note = "0755 mode kept on extract"

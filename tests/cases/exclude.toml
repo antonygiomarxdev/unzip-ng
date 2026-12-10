@@ -1,0 +1,4 @@
+name = "exclude"
+fixture = "basic.zip"
+args = ["{zip}", "-x", "b.txt", "-d", "{dir}"]
+note = "-x skips one member"

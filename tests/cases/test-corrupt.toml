@@ -1,0 +1,4 @@
+name = "test-corrupt"
+fixture = "corrupt.zip"
+args = ["-t", "{zip}"]
+note = "-t reports the CRC error"
