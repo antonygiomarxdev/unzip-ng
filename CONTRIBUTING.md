@@ -64,7 +64,8 @@ source code, tables taken from its code, or manual text.
 
 ## Branches (gitflow)
 
-- `main` holds releases only: every commit on it is a tagged release.
+- `main` holds releases only. From the first release (0.1.0) on, every commit
+  on `main` is a tagged release.
 - `develop` is the integration branch and the default branch.
 - `feature/<short-name>` branches from `develop` and is merged back into
   `develop`.
@@ -93,15 +94,18 @@ The format is `type(scope)!: summary`, as defined by
   unzip`.
 
 The pull request title follows the same format, because it becomes the squash
-commit. CI rejects commit subjects and pull request titles that do not match.
+commit. CI checks the `type(scope): summary` format of every commit subject and
+of the PR title; lower case and no trailing period are the convention, checked
+in review.
 
 ## Sign-off (DCO)
 
 Every commit carries a `Signed-off-by: Name <email>` trailer, added by
 `git commit -s`, certifying the
 [Developer Certificate of Origin 1.1](https://developercertificate.org). To fix a
-branch whose commits lack it, run `git rebase --signoff develop`. The DCO check
-runs on every pull request. There is no CLA.
+branch whose commits lack it, run `git rebase --signoff develop`. Pull requests
+must be signed off. An automated DCO check will be enabled on pull requests.
+There is no CLA.
 
 ## AI-assisted contributions
 

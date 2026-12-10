@@ -51,9 +51,9 @@ installed, or the `debian:trixie` container; see [CONTRIBUTING.md](CONTRIBUTING.
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and the
 [Code of Conduct](CODE_OF_CONDUCT.md). Development is gitflow: pull requests
 target `develop`. Commit messages and pull request titles follow
-[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), and
-every commit is signed off under the
-[DCO](https://developercertificate.org).
+[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
+Contributions are signed off under the
+[Developer Certificate of Origin (DCO)](https://developercertificate.org).
 
 ## License
 
